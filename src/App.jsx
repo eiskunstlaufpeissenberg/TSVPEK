@@ -783,6 +783,34 @@ const seedInitialData = async () => {
     }
   };
 
+  // Persönliche Läufer-PIN durch den Läufer selbst festlegen / ändern
+  const handleUpdateSkaterPin = async (skaterId, newPin) => {
+    if (!user || !skaterId) return false;
+    const cleanPin = String(newPin || '').trim();
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      showToast('Bitte gib eine 4- bis 6-stellige Zahlen-PIN ein.', 'error');
+      return false;
+    }
+    try {
+      if (db) {
+        await updateDoc(getPublicDoc('skaters', skaterId), {
+          pin: cleanPin,
+          pinUpdatedAt: new Date().toISOString(),
+        });
+      } else {
+        setSkaters((prev) =>
+          prev.map((s) => (s.id === skaterId ? { ...s, pin: cleanPin } : s))
+        );
+      }
+      showToast('Deine persönliche PIN wurde erfolgreich gespeichert!', 'success');
+      return true;
+    } catch (err) {
+      console.error('Fehler beim Speichern der PIN:', err);
+      showToast('PIN konnte nicht gespeichert werden.', 'error');
+      return false;
+    }
+  };
+
   // Zähler für anstehende Wettkämpfe & Vereinstermine
   const upcomingEventsCount = useMemo(() => {
     const todayISO = formatISODate(new Date());
@@ -887,6 +915,7 @@ const seedInitialData = async () => {
                 onLogoutSkater={() => setAuthenticatedSkaterId(null)}
                 onSetRsvp={handleSetRsvp}
                 onSetEventRsvp={handleSetEventRsvp}
+                onUpdateSkaterPin={handleUpdateSkaterPin}
                 showToast={showToast}
               />
             )}
@@ -960,6 +989,7 @@ function SkaterPortalTab({
   onLogoutSkater,
   onSetRsvp,
   onSetEventRsvp,
+  onUpdateSkaterPin,
   showToast,
 }) {
   const [selectedLoginSkaterId, setSelectedLoginSkaterId] = useState('');
@@ -968,6 +998,14 @@ function SkaterPortalTab({
   const [loginError, setLoginError] = useState('');
   const [reasonDrafts, setReasonDrafts] = useState({});
   const [eventNoteDrafts, setEventNoteDrafts] = useState({});
+
+  // Zustände für die selbstständige PIN-Änderung durch den Läufer
+  const [showPinEditor, setShowPinEditor] = useState(false);
+  const [currentPinCheck, setCurrentPinCheck] = useState('');
+  const [newPinDraft, setNewPinDraft] = useState('');
+  const [confirmPinDraft, setConfirmPinDraft] = useState('');
+  const [pinChangeError, setPinChangeError] = useState('');
+  const [isSavingPin, setIsSavingPin] = useState(false);
 
   const filteredLoginSkaters = useMemo(() => {
 // ... existing code ...
@@ -1027,53 +1065,217 @@ function SkaterPortalTab({
       rsvps[`${currentSkater.id}_${sess.slot.id}_${sess.dateISO}`]?.status === 'yes'
   ).length;
 
+  const handleSaveOwnPin = async (e) => {
+    e.preventDefault();
+    setPinChangeError('');
+
+    if (
+      currentSkater.pin &&
+      String(currentPinCheck).trim() !== String(currentSkater.pin).trim()
+    ) {
+      setPinChangeError('Deine aktuelle PIN stimmt nicht.');
+      return;
+    }
+
+    const cleanNewPin = String(newPinDraft || '').trim();
+    if (!/^\d{4,6}$/.test(cleanNewPin)) {
+      setPinChangeError('Die neue PIN muss aus 4 bis 6 Ziffern bestehen.');
+      return;
+    }
+
+    if (cleanNewPin !== String(confirmPinDraft || '').trim()) {
+      setPinChangeError('Die beiden neuen PINs stimmen nicht überein.');
+      return;
+    }
+
+    setIsSavingPin(true);
+    const ok = await onUpdateSkaterPin(currentSkater.id, cleanNewPin);
+    setIsSavingPin(false);
+
+    if (ok) {
+      setCurrentPinCheck('');
+      setNewPinDraft('');
+      setConfirmPinDraft('');
+      setPinChangeError('');
+      setShowPinEditor(false);
+    }
+  };
+
   return (
     <div className="space-y-8">
-      {/* PERSÖNLICHE KOPFKARTE DES LÄUFERS */}
-      <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-xl font-bold text-slate-900">
-              Hallo {currentSkater.name}!
-            </h2>
-            {currentGroup && (
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
-                  (GROUP_COLORS[currentGroup.color] || GROUP_COLORS.sky).badge
-                }`}
-              >
-                {currentGroup.name}
-              </span>
-            )}
-            {myIndividualTrainings.length > 0 && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-900 border border-rose-300">
-                <Star className="w-3 h-3 text-[#C8102E]" />
-                {myIndividualTrainings.length} Einzeltraining
-                {myIndividualTrainings.length > 1 ? 's' : ''} (1:1)
-              </span>
-            )}
-            {myActivePatchCount > 0 && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-100 text-indigo-900 border border-indigo-300">
-                <Ticket className="w-3 h-3" />
-                {myActivePatchCount} Zusatzpatch{myActivePatchCount > 1 ? 'es' : ''} gebucht
-              </span>
-            )}
+      {/* PERSÖNLICHE KOPFKARTE DES LÄUFERS INKL. PIN-VERWALTUNG */}
+      <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-bold text-slate-900">
+                Hallo {currentSkater.name}!
+              </h2>
+              {currentGroup && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                    (GROUP_COLORS[currentGroup.color] || GROUP_COLORS.sky).badge
+                  }`}
+                >
+                  {currentGroup.name}
+                </span>
+              )}
+              {myIndividualTrainings.length > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-900 border border-rose-300">
+                  <Star className="w-3 h-3 text-[#C8102E]" />
+                  {myIndividualTrainings.length} Einzeltraining
+                  {myIndividualTrainings.length > 1 ? 's' : ''} (1:1)
+                </span>
+              )}
+              {myActivePatchCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-100 text-indigo-900 border border-indigo-300">
+                  <Ticket className="w-3 h-3" />
+                  {myActivePatchCount} Zusatzpatch{myActivePatchCount > 1 ? 'es' : ''} gebucht
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              Hier findest du anstehende <strong>Wettkämpfe & Vereinstermine</strong>,
+              deine festen Stammzeiten (inkl. <strong>Einzeltraining</strong>) sowie
+              buchbare <strong>Zusatzpatches</strong>.
+            </p>
           </div>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Hier findest du anstehende <strong>Wettkämpfe & Vereinstermine</strong>,
-            deine festen Stammzeiten (inkl. <strong>Einzeltraining</strong>) sowie
-            buchbare <strong>Zusatzpatches</strong>.
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setShowPinEditor((prev) => !prev);
+                setCurrentPinCheck('');
+                setNewPinDraft('');
+                setConfirmPinDraft('');
+                setPinChangeError('');
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 text-xs sm:text-sm font-semibold transition cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4 text-sky-700" />
+              <span>
+                {showPinEditor ? 'PIN-Formular schließen' : 'Persönliche PIN ändern'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogoutSkater}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-semibold transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Abmelden / Läufer wechseln</span>
+            </button>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onLogoutSkater}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-semibold transition cursor-pointer shrink-0"
-        >
-          <LogOut className="w-4 h-4" />
-          <span>Abmelden / Läufer wechseln</span>
-        </button>
+        {/* PERSÖNLICHE PIN SELBST FESTLEGEN / ÄNDERN */}
+        {(showPinEditor || !currentSkater.pin) && (
+          <form
+            onSubmit={handleSaveOwnPin}
+            className="p-4 rounded-xl bg-slate-50 border border-sky-200 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <KeyRound className="w-4 h-4 text-sky-600" />
+                <span>
+                  {currentSkater.pin
+                    ? 'Eigene persönliche PIN ändern'
+                    : 'Persönliche PIN jetzt selbst festlegen'}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500">4 bis 6 Ziffern</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {currentSkater.pin && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Aktuelle PIN *
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={currentPinCheck}
+                    onChange={(e) => {
+                      setCurrentPinCheck(e.target.value);
+                      setPinChangeError('');
+                    }}
+                    placeholder="Bisherige PIN"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono tracking-widest"
+                    required
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Neue persönliche PIN *
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={newPinDraft}
+                  onChange={(e) => {
+                    setNewPinDraft(e.target.value);
+                    setPinChangeError('');
+                  }}
+                  placeholder="z. B. 4829"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono tracking-widest"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Neue PIN bestätigen *
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={confirmPinDraft}
+                  onChange={(e) => {
+                    setConfirmPinDraft(e.target.value);
+                    setPinChangeError('');
+                  }}
+                  placeholder="PIN wiederholen"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono tracking-widest"
+                  required
+                />
+              </div>
+            </div>
+
+            {pinChangeError && (
+              <p className="text-xs font-semibold text-[#C8102E] bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {pinChangeError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {currentSkater.pin && (
+                <button
+                  type="button"
+                  onClick={() => setShowPinEditor(false)}
+                  className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Abbrechen
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={isSavingPin}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-xs cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>{isSavingPin ? 'Speichere...' : 'Neue PIN speichern'}</span>
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* ==================================================================== */}
